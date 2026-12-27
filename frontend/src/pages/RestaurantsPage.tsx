@@ -71,7 +71,7 @@ export const RestaurantsPage: React.FC = () => {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <span className="text-xs font-bold uppercase tracking-widest text-[#FF6B2C]">
@@ -88,9 +88,9 @@ export const RestaurantsPage: React.FC = () => {
       </div>
 
       {/* Filter Bar */}
-      <div className="p-4 rounded-2xl bg-[#26201C] border border-white/10 space-y-4">
-        <div className="grid grid-cols-1 md:grid-cols-6 gap-3">
-          <div className="relative md:col-span-2">
+      <div className="p-4 rounded-2xl bg-[#26201C] border border-white/10 space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,2fr)_repeat(4,minmax(0,1fr))] gap-3 items-center [&>select]:min-w-0 [&>select]:w-full">
+          <div className="relative sm:col-span-2 lg:col-span-1 min-w-0">
             <Search className="w-4 h-4 text-[#E8D9C5]/50 absolute left-3.5 top-3" />
             <input
               type="text"
@@ -198,7 +198,7 @@ export const RestaurantsPage: React.FC = () => {
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 auto-rows-fr gap-4 sm:gap-5 [&>*]:min-w-0">
           {restaurants.map((r) => (
             <RestaurantCard key={r.id} restaurant={r} />
           ))}

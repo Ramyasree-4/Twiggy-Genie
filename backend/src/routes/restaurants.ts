@@ -17,6 +17,17 @@ const router = Router();
 router.get('/', (req, res) => {
   const { q, cuisine, city, priceRange, openOnly, safeOnly, maxPrice, maxEtaMin, minRating, dietary } = req.query;
 
+  const invalid = (message: string) => res.status(400).json({ error: 'Invalid restaurant search', details: message });
+  if (q !== undefined && (typeof q !== 'string' || q.length > 200)) return invalid('q must be a string up to 200 characters.');
+  if (cuisine !== undefined && (typeof cuisine !== 'string' || !cuisine.trim() || cuisine.length > 100)) return invalid('cuisine must be a non-empty string up to 100 characters.');
+  if (city !== undefined && (typeof city !== 'string' || !(city.toLowerCase() === 'all' || getCities().some(c => c.toLowerCase() === city.toLowerCase())))) return invalid('city must be one of the supported cities or all.');
+  if (priceRange !== undefined && (typeof priceRange !== 'string' || !['$', '$$', '$$$', '$$$$'].includes(priceRange))) return invalid('priceRange is invalid.');
+  if (dietary !== undefined && (typeof dietary !== 'string' || !['all', 'veg', 'jain', 'eggetarian', 'egg', 'nonveg', 'non-veg'].includes(dietary))) return invalid('dietary is invalid.');
+  if (maxPrice !== undefined && (typeof maxPrice !== 'string' || !Number.isFinite(Number(maxPrice)) || Number(maxPrice) <= 0)) return invalid('maxPrice must be a positive finite number.');
+  if (minRating !== undefined && (typeof minRating !== 'string' || !Number.isFinite(Number(minRating)) || Number(minRating) < 0 || Number(minRating) > 5)) return invalid('minRating must be between 0 and 5.');
+  if (maxEtaMin !== undefined && (typeof maxEtaMin !== 'string' || !Number.isInteger(Number(maxEtaMin)) || Number(maxEtaMin) < 1)) return invalid('maxEtaMin must be a positive integer.');
+  for (const flag of [openOnly, safeOnly]) if (flag !== undefined && flag !== 'true' && flag !== 'false') return invalid('openOnly and safeOnly must be true or false.');
+
   if (safeOnly === 'true') {
     const userId = resolveOptionalUserId(req.headers.authorization);
     const user = store.getUser(userId);

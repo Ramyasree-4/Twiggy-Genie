@@ -20,9 +20,30 @@ export interface ChatTurn {
 export const DEFAULT_DEMO_USER_ID = 'user-demo-1';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PERSISTENCE_FILE = process.env.STATE_PERSISTENCE_FILE
-  ? path.resolve(process.env.STATE_PERSISTENCE_FILE)
-  : path.resolve(__dirname, '../../runtime-state.json');
+const DEFAULT_PERSISTENCE_FILE = path.resolve(__dirname, '../../runtime-state.json');
+
+export function resolvePersistenceFile(
+  configuredPath: string | undefined,
+  nodeEnv: string | undefined,
+  existsSync: (filePath: string) => boolean = fs.existsSync,
+): string {
+  const target = configuredPath?.trim() ? path.resolve(configuredPath) : DEFAULT_PERSISTENCE_FILE;
+  if (nodeEnv === 'production' && !configuredPath?.trim()) {
+    throw new Error('STATE_PERSISTENCE_FILE must point to durable storage in production.');
+  }
+  if (nodeEnv === 'production' && target === DEFAULT_PERSISTENCE_FILE) {
+    throw new Error('Production state must not use the repository-local runtime-state.json path.');
+  }
+  if (nodeEnv === 'production' && target !== DEFAULT_PERSISTENCE_FILE &&
+      !existsSync(target) && existsSync(DEFAULT_PERSISTENCE_FILE)) {
+    throw new Error(
+      'Existing local state was found but the configured durable state file is missing. Back up and migrate the existing state before startup.'
+    );
+  }
+  return target;
+}
+
+const PERSISTENCE_FILE = resolvePersistenceFile(process.env.STATE_PERSISTENCE_FILE, process.env.NODE_ENV);
 
 interface PersistedState {
   groupPlans?: [string, GroupPlan][];
@@ -133,6 +154,9 @@ class AppStateStore {
       this.contactMessages = saved.contactMessages || [];
     } catch (error) {
       console.error('Could not load persisted Twiggy Genie state:', error);
+      if (process.env.NODE_ENV === 'production') {
+        throw new Error('Persisted Twiggy Genie state is unreadable; refusing to start with empty state.');
+      }
     }
   }
 

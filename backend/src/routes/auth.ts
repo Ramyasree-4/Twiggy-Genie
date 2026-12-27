@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { createEvalUser, loginUser, revokeBearerToken, signupUser } from '../services/authService.js';
+import { evalTokenRateLimit } from '../services/evalTokenRateLimit.js';
 
 const router = Router();
 
@@ -28,7 +29,7 @@ const loginSchema = z.object({
 });
 
 // Required contract: POST /api/eval/token
-router.post('/eval/token', (req, res) => {
+router.post('/eval/token', evalTokenRateLimit, (req, res) => {
   const parsed = evalTokenSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid eval token profile', details: parsed.error.flatten() });

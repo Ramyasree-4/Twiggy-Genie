@@ -18,6 +18,10 @@ import { store } from './store/state.js';
 
 const app = express();
 
+// Render terminates the public connection at one trusted proxy hop. This lets
+// the per-IP evaluation-token limiter distinguish external callers there.
+if (process.env.NODE_ENV === 'production') app.set('trust proxy', 1);
+
 app.use(cors({ origin: env.corsOrigin }));
 app.use(express.json());
 

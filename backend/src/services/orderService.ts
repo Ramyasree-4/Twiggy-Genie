@@ -188,7 +188,12 @@ export function placeOrderWithConfirmation(params: {
   const restaurant = getRestaurantById(cart.restaurantId!);
   const nowIso = new Date().toISOString();
   const orderId = `TG-${Math.floor(100000 + Math.random() * 900000)}`;
-  const etaMin = restaurant ? computeEtaMinutes(restaurant, 20) : 30;
+  const etaMin = restaurant
+    ? Math.max(...cart.items.map((item) => {
+        const dish = getMenuItemById(item.itemId)?.item;
+        return computeEtaMinutes(restaurant, dish?.prepTimeMinutes ?? 0);
+      }))
+    : 30;
 
   const order: Order = {
     orderId,
@@ -257,11 +262,11 @@ export function getOrderHistory(userId: string, limit = 10) {
   }));
 }
 
-export function getOrderById(orderId: string, userId?: string): Order | undefined {
+export function getOrderById(orderId: string, userId: string): Order | undefined {
   return store.orders.find(
     (o) =>
       o.orderId.toLowerCase() === orderId.toLowerCase() &&
-      (!userId || o.userId === userId)
+      o.userId === userId
   );
 }
 
@@ -285,7 +290,7 @@ export function cancelOrder(orderId: string, userId: string = DEFAULT_DEMO_USER_
   return order;
 }
 
-export function advanceOrderStatus(orderId: string, userId?: string): Order {
+export function advanceOrderStatus(orderId: string, userId: string): Order {
   const order = getOrderById(orderId, userId);
   if (!order) {
     throw new Error(`Order '${orderId}' not found.`);
@@ -321,7 +326,24 @@ export function tickOrderSimulator(ageMs: number = 20000): void {
   for (const order of store.orders) {
     const idx = ACTIVE_FLOW.indexOf(order.status);
     if (idx !== -1 && idx < ACTIVE_FLOW.length - 1 && now - order.updatedAtMs >= ageMs) {
-      advanceOrderStatus(order.orderId);
+      advanceOrderStatusRecord(order);
     }
   }
+}
+
+/** Trusted in-process simulator transition. Never call this from a request handler. */
+function advanceOrderStatusRecord(order: Order): void {
+  const currentIdx = ACTIVE_FLOW.indexOf(order.status);
+  if (currentIdx === -1 || currentIdx >= ACTIVE_FLOW.length - 1) return;
+  const nextStatus = ACTIVE_FLOW[currentIdx + 1];
+  order.status = nextStatus;
+  order.updatedAtMs = Date.now();
+  const nowIso = new Date().toISOString();
+  order.timeline = order.timeline.map((step) => {
+    const stepIdx = ACTIVE_FLOW.indexOf(step.status);
+    return stepIdx !== -1 && stepIdx <= currentIdx + 1
+      ? { ...step, completed: true, timestamp: step.timestamp || nowIso }
+      : step;
+  });
+  persistState();
 }

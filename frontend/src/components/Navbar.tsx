@@ -37,7 +37,7 @@ export const Navbar: React.FC = () => {
   };
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
-    `text-sm font-medium transition-colors px-3 py-1.5 rounded-lg ${
+    `inline-flex items-center shrink-0 whitespace-nowrap text-[13px] font-medium transition-colors px-2 py-1.5 rounded-lg ${
       isActive
         ? 'text-[#FF6B2C] bg-[#FF6B2C]/10'
         : 'text-[#FFF8F0]/80 hover:text-[#FFF8F0] hover:bg-white/5'
@@ -46,7 +46,7 @@ export const Navbar: React.FC = () => {
   return (
     <header className="sticky top-0 z-40 border-b border-white/10 bg-[#14110F]/90 backdrop-blur-xl">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between h-16 gap-4">
+        <div className="flex items-center justify-between h-16 gap-2 xl:gap-3">
           {/* Brand */}
           <Link to="/" className="flex items-center gap-2.5 shrink-0 group">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#FF6B2C] to-[#E55214] flex items-center justify-center shadow-lg shadow-[#FF6B2C]/25 group-hover:scale-105 transition">
@@ -65,7 +65,7 @@ export const Navbar: React.FC = () => {
           </Link>
 
           {/* Desktop Nav */}
-          <nav className="hidden lg:flex items-center gap-1">
+          <nav className="hidden xl:flex items-center gap-0.5 min-w-0">
             <NavLink to="/" className={navLinkClass} end>
               Home
             </NavLink>
@@ -105,7 +105,7 @@ export const Navbar: React.FC = () => {
           </nav>
 
           {/* Search & Actions */}
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
             <form onSubmit={handleSearch} className="hidden xl:flex items-center relative">
               <Search className="w-4 h-4 text-[#E8D9C5]/50 absolute left-3 pointer-events-none" />
               <input
@@ -113,7 +113,7 @@ export const Navbar: React.FC = () => {
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
                 placeholder="Search cuisines or dishes..."
-                className="w-48 xl:w-60 pl-9 pr-3 py-1.5 text-sm rounded-xl bg-[#26201C] border border-white/10 text-[#FFF8F0] placeholder:text-[#E8D9C5]/40 focus:outline-none focus:border-[#FF6B2C]/60 transition"
+                className="w-32 2xl:w-48 pl-9 pr-2 py-1.5 text-sm rounded-xl bg-[#26201C] border border-white/10 text-[#FFF8F0] placeholder:text-[#E8D9C5]/40 focus:outline-none focus:border-[#FF6B2C]/60 transition"
               />
             </form>
 
@@ -174,8 +174,10 @@ export const Navbar: React.FC = () => {
 
             <button
               onClick={() => setMobileOpen(!mobileOpen)}
-              className="lg:hidden p-2 rounded-xl bg-[#26201C] border border-white/10 text-[#FFF8F0]"
+              className="xl:hidden p-2 rounded-xl bg-[#26201C] border border-white/10 text-[#FFF8F0]"
               aria-label="Toggle navigation menu"
+              aria-expanded={mobileOpen}
+              aria-controls="mobile-navigation"
             >
               {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
             </button>
@@ -185,7 +187,7 @@ export const Navbar: React.FC = () => {
 
       {/* Mobile Nav */}
       {mobileOpen && (
-        <div className="lg:hidden border-t border-white/10 bg-[#1A1512] px-4 py-4 space-y-3">
+        <div id="mobile-navigation" className="xl:hidden max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-white/10 bg-[#1A1512] px-4 py-4 space-y-3">
           <label className="flex items-center gap-2 rounded-xl border border-white/10 bg-[#26201C] px-3 py-2 text-sm text-[#E8D9C5]/70">
             <MapPin className="h-4 w-4 text-[#FF6B2C]" />
             <span>City</span>

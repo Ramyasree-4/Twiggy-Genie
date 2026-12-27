@@ -55,6 +55,7 @@ import {
 } from './intentRouter.js';
 
 export type LlmProvider = 'auto' | 'openai' | 'gemini' | 'mistral' | 'demo';
+export const PROVIDER_REQUEST_TIMEOUT_MS = 30_000;
 
 const inrFormatter = new Intl.NumberFormat('en-IN', {
   style: 'currency',
@@ -162,7 +163,11 @@ const providerRuntimeStatus: {
 function redactSecrets(text: string): string {
   let out = text;
   for (const secret of [env.openAiApiKey, env.geminiApiKey, env.mistralApiKey]) {
-    if (secret) out = out.split(secret).join('[REDACTED]');
+    if (secret) {
+      out = out.split(secret).join('[REDACTED]');
+      const encoded = encodeURIComponent(secret);
+      if (encoded !== secret) out = out.split(encoded).join('[REDACTED]');
+    }
   }
   return out;
 }
@@ -173,6 +178,7 @@ export async function probeConfiguredProviders(): Promise<void> {
       const r = await fetch('https://api.openai.com/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.openAiApiKey}` },
+        signal: AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS),
         body: JSON.stringify({ model: env.openAiModel, messages: [{ role: 'user', content: 'OK' }], max_tokens: 5 }),
       });
       if (r.ok) {
@@ -188,11 +194,34 @@ export async function probeConfiguredProviders(): Promise<void> {
     }
   }
 
+  if (env.geminiApiKey) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(env.geminiModel)}:generateContent?key=${encodeURIComponent(env.geminiApiKey)}`;
+      const r = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS),
+        body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: 'OK' }] }], generationConfig: { maxOutputTokens: 5 } }),
+      });
+      if (r.ok) {
+        providerRuntimeStatus.gemini = { state: 'ready', httpStatus: r.status };
+      } else {
+        const body = redactSecrets(await r.text());
+        const cls = classifyProviderError(r.status, body);
+        providerRuntimeStatus.gemini = { state: 'error', httpStatus: r.status, errorCategory: cls.category, lastError: `${cls.summary} (${body.slice(0, 180)})` };
+      }
+    } catch (err) {
+      const msg = redactSecrets(err instanceof Error ? err.message : String(err));
+      providerRuntimeStatus.gemini = { state: 'error', errorCategory: 'network_error', lastError: msg };
+    }
+  }
+
   if (env.mistralApiKey) {
     try {
       const r = await fetch('https://api.mistral.ai/v1/chat/completions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.mistralApiKey}` },
+        signal: AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS),
         body: JSON.stringify({ model: env.mistralModel, messages: [{ role: 'user', content: 'OK' }], max_tokens: 5 }),
       });
       if (r.ok) {
@@ -1379,6 +1408,7 @@ async function callGeminiWithTools(
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS),
       body: JSON.stringify({
         systemInstruction: {
           parts: [
@@ -1413,7 +1443,7 @@ async function callGeminiWithTools(
     const fnCalls = parts.filter((p) => p.functionCall);
 
     if (fnCalls.length === 0) {
-      const replyText = parts.map((p) => p.text || '').join('\n').trim() || 'Done!';
+      const replyText = providerReplyFromToolResults(parts.map((p) => p.text || '').join('\n'), traces);
       const cart = getCartSummary(userId);
       return {
         reply: replyText,
@@ -1460,6 +1490,18 @@ async function callGeminiWithTools(
   };
 }
 
+function providerReplyFromToolResults(content: string | null | undefined, traces: McpToolTrace[]): string {
+  const failedTrace = traces.find((trace) => {
+    if (typeof trace.result !== 'object' || trace.result === null) return false;
+    return typeof (trace.result as { error?: unknown }).error === 'string';
+  });
+  if (failedTrace) {
+    const error = (failedTrace.result as { error: string }).error;
+    return `I couldn't complete that action: ${error}`;
+  }
+  return content?.trim() || 'Done!';
+}
+
 async function callMistralWithTools(
   userId: string,
   historyText: string,
@@ -1494,6 +1536,7 @@ async function callMistralWithTools(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${env.mistralApiKey}`,
       },
+      signal: AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS),
       body: JSON.stringify({
         model: env.mistralModel,
         messages,
@@ -1522,11 +1565,13 @@ async function callMistralWithTools(
     };
 
     const msg = json.choices?.[0]?.message;
-    if (!msg) break;
+    if (!msg || typeof msg !== 'object' || (typeof msg.content !== 'string' && !Array.isArray(msg.tool_calls))) {
+      throw new Error('Mistral returned a malformed response.');
+    }
 
     const toolCalls = msg.tool_calls ?? [];
     if (toolCalls.length === 0) {
-      const replyText = (msg.content || '').trim() || 'Done!';
+      const replyText = providerReplyFromToolResults(msg.content, traces);
       const cart = getCartSummary(userId);
       return {
         reply: replyText,
@@ -1564,15 +1609,7 @@ async function callMistralWithTools(
     }
   }
 
-  return {
-    reply: 'Completed tool calls. How else can I help with your order?',
-    toolTraces: traces,
-    cart: getCartSummary(userId),
-    providerUsed: 'mistral',
-    confirmationId,
-    needsLargeOrderAck,
-    latestOrderId,
-  };
+  throw new Error('Mistral exceeded the maximum tool-call rounds.');
 }
 
 async function callOpenAiWithTools(
@@ -1609,6 +1646,7 @@ async function callOpenAiWithTools(
         'Content-Type': 'application/json',
         Authorization: `Bearer ${env.openAiApiKey}`,
       },
+      signal: AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS),
       body: JSON.stringify({
         model: env.openAiModel,
         messages,
@@ -1641,7 +1679,7 @@ async function callOpenAiWithTools(
 
     const toolCalls = msg.tool_calls ?? [];
     if (toolCalls.length === 0) {
-      const replyText = (msg.content || '').trim() || 'Done!';
+      const replyText = providerReplyFromToolResults(msg.content, traces);
       const cart = getCartSummary(userId);
       return {
         reply: replyText,
@@ -2238,18 +2276,22 @@ function executeDeterministicDemo(
         askedClarifyingQuestion: true,
       };
     }
+    const removeOne = /\b(?:remove|delete)\s+(?:one|1)\b/i.test(lower);
+    const nextQuantity = removeOne ? targetItem.quantity - 1 : 0;
     const exec = executeMcpToolForUser(
       userId,
       'add_to_cart',
-      { dish_id: targetItem.itemId, quantity: 0, allow_zero_remove: true },
+      { dish_id: targetItem.itemId, quantity: Math.max(0, nextQuantity), allow_zero_remove: nextQuantity <= 0 },
       constraints
     );
     traces.push(exec.trace);
+    const error = (exec.data as { error?: string }).error;
+    if (error) return { reply: `Unable to update your cart: ${error}`, toolTraces: traces, cart: getCartSummary(userId), providerUsed: 'demo' };
     const viewExec = executeMcpToolForUser(userId, 'view_cart', {}, constraints);
     traces.push(viewExec.trace);
     const updated = viewExec.data as AssistantResponse['cart'];
     return {
-      reply: `Removed **${targetItem.name}** (${targetItem.itemId}) from your cart. ${updated.items.length === 0 ? 'Your cart is now empty.' : `Remaining total: **${formatINR(updated.total)}**.`}`,
+      reply: `${removeOne && nextQuantity > 0 ? `Removed one **${targetItem.name}** (${targetItem.itemId}). ${nextQuantity} remain. ` : `Removed **${targetItem.name}** (${targetItem.itemId}) from your cart. `}${updated.items.length === 0 ? 'Your cart is now empty.' : `Remaining total: **${formatINR(updated.total)}**.`}`,
       toolTraces: traces,
       cart: updated,
       providerUsed: 'demo',
@@ -2324,9 +2366,20 @@ function executeDeterministicDemo(
     }
 
     const chosen = safeAlts[0];
-    const rm = executeMcpToolForUser(userId, 'add_to_cart', { dish_id: currentItem.itemId, quantity: 0 }, constraints);
+    const rm = executeMcpToolForUser(userId, 'add_to_cart', { dish_id: currentItem.itemId, quantity: 0, allow_zero_remove: true }, constraints);
+    const removeError = (rm.data as { error?: string }).error;
+    if (removeError) return { reply: `Unable to replace your dish: ${removeError}`, toolTraces: [rm.trace], cart: getCartSummary(userId), providerUsed: 'demo' };
     const add = executeMcpToolForUser(userId, 'add_to_cart', { dish_id: chosen.dish.id, quantity: currentItem.quantity }, constraints);
     traces.push(rm.trace, add.trace);
+    const addError = (add.data as { error?: string }).error;
+    if (addError) {
+      const restore = executeMcpToolForUser(userId, 'add_to_cart', {
+        dish_id: currentItem.itemId, quantity: currentItem.quantity, restaurant_id: currentItem.restaurantId,
+      }, constraints);
+      traces.push(restore.trace);
+      return { reply: `Unable to replace your dish: ${addError}${(restore.data as { error?: string }).error ? ' The original item could not be restored automatically, so please review your cart.' : ' Your original item was restored.'}`,
+        toolTraces: traces, cart: getCartSummary(userId), providerUsed: 'demo' };
+    }
     const updated = getCartSummary(userId);
     return {
       reply: `Swapped **${currentItem.name}** for **${chosen.dish.name}** (Spice ${chosen.dish.spiceLevel}/5, ${formatINR(chosen.dish.price)}). Cart total: **${formatINR(updated.total)}**.`,
@@ -3423,8 +3476,12 @@ function executeDeterministicDemo(
       return `### ${city} — ${count}\n${lines.join('\n')}${notice}`;
     });
 
+    const noMatches = groupedResults.length > 0 && groupedResults.every(result => result.total_matches === 0);
+    const reply = noMatches && constraints.allergens.length > 0
+      ? `No eligible dishes were found under your saved allergy restriction${constraints.allergens.length > 1 ? 's' : ''} (${constraints.allergens.join(', ')}). Safety cannot be verified because the dataset lacks verified ingredient and cross-contamination data, so I won't recommend or add a dish. Try a different dish that meets these restrictions.`
+      : `Dish results (diet: ${constraints.diet}, ${priceSummary}, ${resultLimit} requested${constraints.allCities ? ' per city' : ''}):\n\n${sections.join('\n\n')}`;
     return {
-      reply: `Dish results (diet: ${constraints.diet}, ${priceSummary}, ${resultLimit} requested${constraints.allCities ? ' per city' : ''}):\n\n${sections.join('\n\n')}`,
+      reply,
       toolTraces: traces,
       cart: getCartSummary(userId),
       providerUsed: 'demo',
@@ -3807,7 +3864,8 @@ async function executeNaturalLanguageCommandInternal(
     menuDiet,
     menuAllergens: Array.from(new Set([...storedAllergens, ...turnAllergens])),
     allowCartMutation: !classifyIntentHints(normalizedInput, getCartSummary(userId).itemCount > 0).prohibitAnyCartMutation &&
-      hasExplicitCartAction(positiveCommand),
+      (hasExplicitCartAction(positiveCommand) || (getCartSummary(userId).itemCount > 0 &&
+        /^\s*(?:(?:please|actually)\s+)*(?:remove|delete|clear|empty|make it|change quantity|update quantity|set quantity|swap|replace)\b/i.test(positiveCommand))),
     allowCartReplacement: hasExplicitCartAction(positiveCommand) && isExplicitCartReplacement(positiveCommand),
     pendingCartReplacement,
     allowCheckoutPreview: hasExplicitCheckoutRequest(positiveCommand) &&

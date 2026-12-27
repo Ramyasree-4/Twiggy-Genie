@@ -7,11 +7,21 @@ const ALLERGEN_ALIASES: Record<string, string> = {
   peanuts: 'peanut',
   groundnut: 'peanut',
   groundnuts: 'peanut',
+  'ground nut': 'peanut',
+  'ground nuts': 'peanut',
+  'ground-nut': 'peanut',
+  'ground-nuts': 'peanut',
   milk: 'dairy',
   lactose: 'dairy',
   butter: 'dairy',
   cheese: 'dairy',
   paneer: 'dairy',
+  ghee: 'dairy',
+  curd: 'dairy',
+  yogurt: 'dairy',
+  yoghurt: 'dairy',
+  cream: 'dairy',
+  whey: 'dairy',
   cashews: 'tree nut',
   cashew: 'tree nut',
   almond: 'tree nut',
@@ -19,10 +29,18 @@ const ALLERGEN_ALIASES: Record<string, string> = {
   walnut: 'tree nut',
   walnuts: 'tree nut',
   pistachio: 'tree nut',
+  pistachios: 'tree nut',
+  hazelnut: 'tree nut',
+  hazelnuts: 'tree nut',
+  pecan: 'tree nut',
+  pecans: 'tree nut',
+  'brazil nut': 'tree nut',
+  'brazil nuts': 'tree nut',
   'tree nuts': 'tree nut',
   tree_nut: 'tree nut',
   eggs: 'egg',
   wheat: 'gluten',
+  semolina: 'gluten',
   soya: 'soy',
   prawns: 'shellfish',
   prawn: 'shellfish',
@@ -69,6 +87,15 @@ export function computeEtaMinutes(restaurant: Restaurant, prepMinutes: number): 
 }
 
 export function isDietCompatible(diet: DietProfile, dish: MenuItem): boolean {
+  // Both fields are derived from the source classification. If one is absent,
+  // invalid, or inconsistent, fail closed for every diet instead of trusting a
+  // single manipulated display or canonical field.
+  const classificationIsConsistent =
+    (dish.vegType === 'veg' && dish.dietary === 'veg') ||
+    (dish.vegType === 'egg' && dish.dietary === 'egg') ||
+    (dish.vegType === 'nonveg' && dish.dietary === 'non-veg');
+  if (!classificationIsConsistent) return false;
+
   switch (diet) {
     case 'nonveg':
       return true;

@@ -9,6 +9,7 @@ import ordersRoutes from '../routes/orders.js';
 import userRoutes from '../routes/user.js';
 import { MENU_ITEMS, RESTAURANTS } from '../data/dataset.js';
 import { store } from '../store/state.js';
+import { advanceOrderStatus, getOrderById, tickOrderSimulator } from '../services/orderService.js';
 
 test('Authentication routes establish, isolate, protect, and revoke real user sessions', async () => {
   const app = express();
@@ -188,13 +189,64 @@ test('Authentication routes establish, isolate, protect, and revoke real user se
     assert.throws(() => store.getUser('missing-user'), /not found/i);
 
     const aliceCartResponse = await request('/cart', {}, loginA.token);
-    const aliceCart = await aliceCartResponse.json() as { items: Array<{ itemId: string }> };
+    const aliceCart = await aliceCartResponse.json() as { items: Array<{ itemId: string; cartItemId: string }> };
     assert.equal(aliceCart.items.length, 1);
     assert.equal(aliceCart.items[0].itemId, selectedDish.id);
 
     const bobCartResponse = await request('/cart', {}, loginB.token);
     const bobCart = await bobCartResponse.json() as { items: Array<{ itemId: string }> };
     assert.deepEqual(bobCart.items, [], 'New user must not inherit another user cart');
+
+    const aliceCartItemId = aliceCart.items[0].itemId;
+    const aliceCartItemKey = aliceCart.items[0].cartItemId;
+    const bobUpdateAliceItem = await request(`/cart/items/${aliceCartItemKey}`, {
+      method: 'PATCH', body: JSON.stringify({ quantity: 4 }),
+    }, loginB.token);
+    assert.equal(bobUpdateAliceItem.status, 404, 'Bob cannot update Alice cart items by ID');
+    const bobRemoveAliceItem = await request(`/cart/items/${aliceCartItemKey}`, {
+      method: 'DELETE',
+    }, loginB.token);
+    assert.equal(bobRemoveAliceItem.status, 404, 'Bob cannot remove Alice cart items by ID');
+    const bobClearCart = await request('/cart', { method: 'DELETE' }, loginB.token);
+    assert.equal(bobClearCart.status, 200, 'Bob can clear only his own cart');
+    const aliceCartAfterBobMutations = await (await request('/cart', {}, loginA.token)).json() as { items: Array<{ itemId: string }> };
+    assert.equal(aliceCartAfterBobMutations.items.length, 1);
+    assert.equal(aliceCartAfterBobMutations.items[0].itemId, aliceCartItemId);
+
+    const restoreAliceCity = await request('/user', {
+      method: 'PATCH', body: JSON.stringify({ city: 'Bengaluru' }),
+    }, loginA.token);
+    assert.equal(restoreAliceCity.status, 200);
+    const alicePreviewResponse = await request('/orders/preview', { method: 'POST', body: '{}' }, loginA.token);
+    assert.equal(alicePreviewResponse.status, 200);
+    const alicePreview = await alicePreviewResponse.json() as { confirmation_id: string };
+    const aliceOrderResponse = await request('/orders', {
+      method: 'POST',
+      body: JSON.stringify({ confirmed: true, confirmationId: alicePreview.confirmation_id }),
+    }, loginA.token);
+    assert.equal(aliceOrderResponse.status, 201);
+    const aliceOrder = (await aliceOrderResponse.json() as { order: { orderId: string; status: string } }).order;
+    assert.equal(aliceOrder.status, 'PLACED');
+    assert.equal(getOrderById.length, 2, 'Order lookup requires an explicit authenticated user ID');
+    assert.equal(advanceOrderStatus.length, 2, 'User-facing status advance requires an explicit user ID');
+
+    const bobOrders = await request('/orders', {}, loginB.token);
+    assert.deepEqual((await bobOrders.json() as { orders: unknown[] }).orders, []);
+    const bobViewAliceOrder = await request(`/orders/${aliceOrder.orderId}`, {}, loginB.token);
+    assert.equal(bobViewAliceOrder.status, 404, 'Bob cannot view or track Alice order');
+    const bobCancelAliceOrder = await request(`/orders/${aliceOrder.orderId}/cancel`, { method: 'POST', body: '{}' }, loginB.token);
+    assert.equal(bobCancelAliceOrder.status, 400, 'Bob cannot cancel Alice order');
+    const bobAdvanceAliceOrder = await request(`/orders/${aliceOrder.orderId}/advance`, { method: 'POST', body: '{}' }, loginB.token);
+    assert.equal(bobAdvanceAliceOrder.status, 404, 'Bob cannot advance Alice order');
+    const aliceOrderAfterBobMutations = await request(`/orders/${aliceOrder.orderId}`, {}, loginA.token);
+    assert.equal((await aliceOrderAfterBobMutations.json() as { order: { status: string } }).order.status, 'PLACED');
+
+    const aliceOrderRecord = getOrderById(aliceOrder.orderId, signupA.user.id);
+    assert.ok(aliceOrderRecord);
+    aliceOrderRecord.updatedAtMs = Date.now() - 60_000;
+    tickOrderSimulator(20_000);
+    assert.equal(getOrderById(aliceOrder.orderId, signupA.user.id)?.status, 'ACCEPTED',
+      'Trusted simulator still advances orders without an unscoped user-facing operation');
 
     const logoutResponse = await request('/auth/logout', { method: 'POST' }, loginA.token);
     assert.equal(logoutResponse.status, 204);

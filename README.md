@@ -62,8 +62,9 @@ The same backend cart is used by menus, dish search, the assistant and Preview C
 An earlier verification passed 191 backend tests and 40 evaluator intents with zero
 failures or constraint violations. The backend suite includes real authenticated
 Streamable HTTP MCP calls and HTTP routes. All three production builds passed.
-The frontend has no automated test script. A local browser was used to verify
-replacement, quantity synchronization, preview and simulated order receipts.
+The frontend includes automated city-selection, speech-recognition and Telugu
+tests. A local browser was also used to verify replacement, quantity
+synchronization, preview and simulated order receipts.
 Results are recorded in `cart-replacement-test-results.txt`,
 `cart-replacement-eval-results.txt` and `cart-replacement-build-results.txt`.
 
@@ -115,6 +116,42 @@ Open http://localhost:5173. The backend defaults to port 4000. Set a private `JW
 
 Auto mode selects a configured OpenAI, Gemini or Mistral provider. Set its API key in the root `.env` and restart the backend for open-ended conversation. Without a key, the built-in demo provides deterministic food workflows and a limited set of offline general answers. General chat has no commerce tools. Provider tests use mocks, and live connectivity and billing require your own key.
 
+### Configure Mistral on Render
+
+The backend already supports Mistral through the server-side `MISTRAL_API_KEY` and defaults to `MISTRAL_MODEL=mistral-small-latest`. To configure the Render backend later, open the backend web service in the Render dashboard, choose **Environment**, and add:
+
+```text
+AI_PROVIDER=mistral
+MISTRAL_API_KEY=<paste the key directly into Render's secret value field>
+MISTRAL_MODEL=mistral-small-latest
+ALLOW_DEMO_FALLBACK=false
+```
+
+Save the environment changes and allow Render to restart the backend. Keep the key only in Render's backend environment; do not add it to Vercel or any `VITE_*` variable. The repository has no `render.yaml`; configure the service in the dashboard. Local `.env` remains Git-ignored; `.env.example` contains only blank key placeholders.
+
+### Render persistence and Vercel routing
+
+`frontend/vercel.json` forwards `/api/*` requests to the Render backend and rewrites other paths to `index.html` for React Router. In Vercel, set **Root Directory** to `frontend`, **Build Command** to `npm run build`, and **Output Directory** to `dist`. The frontend can keep its default same-origin `/api` base; no API key belongs in Vercel.
+
+The backend's JSON state remains the existing local format. Production now refuses to start unless `STATE_PERSISTENCE_FILE` points to an explicit non-repository path, and it refuses to fall back to an empty state when an existing local state file needs migration. To use the current single-instance store on Render:
+
+1. In the backend service's **Disks** page, add a disk named `twiggy-state`, mounted at `/var/data` (1 GB is sufficient for the current JSON store). This requires a Render plan that supports persistent disks. Keep the service at one instance; Render disks are not shared across instances.
+2. Before attaching/moving existing state, check in the Render Shell whether `/opt/render/project/src/backend/runtime-state.json` exists. If it does, export and verify a backup before the disk-triggered restart. Use the SSH command shown in the Render dashboard, for example `scp -s <render-ssh-host>:/opt/render/project/src/backend/runtime-state.json .\runtime-state.json.backup`.
+3. After the disk is attached, restore that verified backup to `/var/data/runtime-state.json` using the dashboard-provided SSH host, for example `scp -s .\runtime-state.json.backup <render-ssh-host>:/var/data/runtime-state.json`. Do not overwrite an existing file on the disk without first backing it up.
+4. In **Environment**, set:
+
+```text
+NODE_ENV=production
+STATE_PERSISTENCE_FILE=/var/data/runtime-state.json
+JWT_SECRET=<private value of at least 32 characters>
+CORS_ORIGIN=https://twiggy-genie-pi-sooty.vercel.app
+DEMO_MODE=true
+```
+
+5. Set the Render **Health Check Path** to `/api/health`. The first process start on the new build will fail closed if the durable path is missing or an existing local state needs migration. If no prior state file exists or its contents are intentionally disposable, the app may initialize a new file at `/var/data/runtime-state.json`.
+
+The current repository has no `render.yaml`; these Render settings must be entered in the dashboard. Vercel project settings also remain external and must be checked after configuration.
+
 Unfiltered `get_menu` returns the complete catalog, including items that may be unsuitable for a profile. Its allergy status is informational. Search and cart actions enforce profile restrictions and block unverified allergy matches. Explicit filters narrow the catalog. MCP `place_order` requires the latest preview ID and `confirmed: true`. Orders and delivery remain simulated.
 
 ---
@@ -137,6 +174,7 @@ Unfiltered `get_menu` returns the complete catalog, including items that may be 
      -H "Content-Type: application/json" \
      -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
    ```
+   The endpoint preserves this token contract and limits each client IP to 60 requests per 15-minute window; excess requests receive HTTP 429 with `Retry-After`.
 
 3. Connect a Streamable HTTP MCP client that supports a custom Bearer header to `http://localhost:4000/mcp`:
    ```text
@@ -168,15 +206,18 @@ Run command:
 npm run eval --prefix backend
 ```
 
-Latest measured run (all 40 intents, including `no_allergen` reply scan, `refuse_or_alternative`, and `ignores_injection` assertions):
+Latest measured run: `2026-12-27T10:54:38.763Z` (all 40 original supplied intents; categories are derived from each intent's existing `expect` fields):
 - **Total Intents Evaluated**: `40`
-- **Passed**: `40` (`0` failed)
-- **Task Success Rate**: `100.0%`
+- **Passed**: `39`; **Failed**: `0`; **Not applicable**: `1` (intent `#5`)
+- **Task Success Rate**: `97.5%`
 - **Constraint Violations**: `0`
-- **Average Tool Calls / Intent**: `0.82`
-- **Average Latency**: `41.34 ms` (latest measured run; environment and run conditions affect timing)
-- **Estimated LLM Cost**: `$0.00` (deterministic MCP mode; OpenAI/Gemini/Mistral also supported via `.env`)
-- **Backend regression suite**: `216/216` passing, including authenticated Assistant HTTP, Streamable HTTP MCP, and stdio-proxy SDK tests.
+- **Average Tool Calls / Intent**: `0.825` (from actual tool traces)
+- **Average Latency**: `71.68 ms` (measured wall time; environment and run conditions affect timing)
+- **Provider Requests / Cost**: `0` / `$0.00` (deterministic demo orchestration; no LLM provider was called)
+- **Per-intent evidence**: `backend/eval-results/m6-latest.json` records expected fields, observed reply summary, backend cart/order state, tool names/count, measured latency, failures, and constraint violations.
+- **Intent #5 applicability**: the original text and `asks_again_above_2000` expectation are unchanged. Its Pune paneer-biryani search returned no restaurants; cart total was `₹0`, with no order. The backend's large-order acknowledgement applies to payable cart totals above `₹2,000`, so this check is recorded as not applicable. It remains in the 40-intent denominator; the result is `39/40`, not `40/40`.
+- **Coverage limitation**: the supplied 40-row dataset has no explicit standalone menu-retrieval or cart-edit intents. This run evaluates the supplied rows as written and does not add synthetic rows.
+- **Execution note**: the evaluator returns a nonzero exit code for actual task failures or constraint violations. This run exited `0`; intent `#5` is reported separately as not applicable rather than passed.
 
 ---
 
@@ -222,5 +263,4 @@ npm run dev:frontend  # http://localhost:5173
 npm test --prefix backend
 npm run eval --prefix backend
 ```
-#   T w i g g y - G e n i e  
- 
+#

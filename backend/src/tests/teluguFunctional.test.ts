@@ -7,6 +7,7 @@ import { RESTAURANTS } from '../data/dataset.js';
 import { getCartSummary, setDishQuantity } from '../services/cartService.js';
 import { advanceOrderStatus, cancelOrder, getOrderById, placeOrderWithConfirmation, previewOrder } from '../services/orderService.js';
 import { MENU_ITEMS } from '../data/dataset.js';
+import { computeEtaMinutes } from '../services/guardrailService.js';
 
 test('Telugu and mixed requests use existing food and cart workflows', async () => {
   const { user } = createEvalUser({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 2000 });
@@ -60,7 +61,33 @@ test('Closed restaurants and projected ₹2,058 subtotal are rejected without ch
     restaurant.isOpen = false;
     assert.throws(() => placeOrderWithConfirmation({ userId: user.id, confirmationId: preview.confirmation_id }), /closed/i);
     assert.equal(getCartSummary(user.id).total, 1715);
+    restaurant.isOpen = true;
+    const reopened = setDishQuantity('D0001', 1, user.id);
+    assert.equal(reopened.items.length, 1, 'Reopened restaurants accept new cart items');
   } finally { restaurant.isOpen = wasOpen; }
+});
+
+test('Delivery ETA uses dish preparation minutes plus restaurant distance travel time', () => {
+  const restaurant = RESTAURANTS.find(r => r.id === 'R001')!;
+  const near = { ...restaurant, lat: 12.9716, lng: 77.5946 };
+  const far = { ...restaurant, lat: 13.06, lng: 77.68 };
+  assert.equal(computeEtaMinutes(near, 10), 12, 'Minimum modeled distance adds 2 minutes to prep');
+  assert.equal(computeEtaMinutes(near, 20), 22, 'Changing preparation time changes ETA');
+  assert.ok(computeEtaMinutes(far, 10) > computeEtaMinutes(near, 10), 'Greater distance increases ETA');
+  assert.equal(computeEtaMinutes(far, 20) - computeEtaMinutes(far, 10), 10);
+});
+
+test('Placed order ETA uses the longest preparation time among the actual cart dishes', () => {
+  const { user } = createEvalUser({ diet: 'nonveg', allergens: [], city: 'Bengaluru', budget: 2000 });
+  const restaurant = RESTAURANTS.find(r => r.id === 'R001')!;
+  const first = MENU_ITEMS.find(d => d.restaurantId === restaurant.id && d.available)!;
+  setDishQuantity(first.id, 1, user.id);
+  const cart = getCartSummary(user.id);
+  const preview = previewOrder(user.id);
+  const order = placeOrderWithConfirmation({ userId: user.id, confirmationId: preview.confirmation_id });
+  const longestPrep = Math.max(first.prepTimeMinutes, ...cart.items.map(i =>
+    MENU_ITEMS.find(d => d.id === i.itemId)!.prepTimeMinutes));
+  assert.equal(order.estimatedDelivery, `${computeEtaMinutes(restaurant, longestPrep)} min`);
 });
 
 test('Simulated lifecycle and cancellation follow the allowed transitions', () => {

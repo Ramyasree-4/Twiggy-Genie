@@ -621,28 +621,73 @@ export function createMcpServerForUser(userId: string, sessionKey: string = user
 
 const router = Router();
 
-router.all('/', async (req: Request, res: Response) => {
-  let userId: string;
-  try {
-    userId = verifyBearerToken(req.headers.authorization);
-  } catch {
-    res.status(401).json({ error: 'unauthorized' });
-    return;
-  }
+export interface McpHttpDependencies {
+  createServer: typeof createMcpServerForUser;
+  createTransport: () => StreamableHTTPServerTransport;
+}
 
-  const server = createMcpServerForUser(userId, authenticatedSessionKey(userId, req.headers.authorization));
-  const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: undefined,
-    enableJsonResponse: true,
-  });
+export function createMcpRequestHandler(
+  dependencies: McpHttpDependencies = {
+    createServer: createMcpServerForUser,
+    createTransport: () => new StreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+      enableJsonResponse: true,
+    }),
+  },
+) {
+  return (req: Request, res: Response): void => {
+    let server: McpServer | undefined;
+    let transport: StreamableHTTPServerTransport | undefined;
+    let cleanupPromise: Promise<void> | undefined;
+    const cleanup = (): Promise<void> => {
+      if (!cleanupPromise) {
+        const activeServer = server;
+        const activeTransport = transport;
+        const closers: Promise<unknown>[] = [];
+        if (activeTransport) closers.push(Promise.resolve().then(() => activeTransport.close()));
+        if (activeServer) closers.push(Promise.resolve().then(() => activeServer.close()));
+        cleanupPromise = Promise.allSettled([
+          ...closers,
+        ]).then(() => undefined);
+      }
+      return cleanupPromise;
+    };
+    const failSafely = (): void => {
+      try {
+        if (!res.headersSent) res.status(500).json({ error: 'MCP request failed.' });
+        else if (!res.writableEnded) res.end();
+      } catch {
+        // The peer may already have disconnected; no internal error is returned.
+      }
+    };
 
-  res.on('close', () => {
-    transport.close().catch(() => {});
-    server.close().catch(() => {});
-  });
+    res.once('close', () => { void cleanup(); });
+    void (async () => {
+      try {
+        let userId: string;
+        try {
+          userId = verifyBearerToken(req.headers.authorization);
+        } catch {
+          res.status(401).json({ error: 'unauthorized' });
+          return;
+        }
 
-  await server.connect(transport);
-  await transport.handleRequest(req, res, req.body);
-});
+        server = dependencies.createServer(
+          userId,
+          authenticatedSessionKey(userId, req.headers.authorization),
+        );
+        transport = dependencies.createTransport();
+        await server.connect(transport);
+        await transport.handleRequest(req, res, req.body);
+      } catch {
+        failSafely();
+      } finally {
+        await cleanup();
+      }
+    })().catch(failSafely);
+  };
+}
+
+router.all('/', createMcpRequestHandler());
 
 export default router;
