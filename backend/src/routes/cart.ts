@@ -44,7 +44,7 @@ router.get('/group', (req, res) => {
 router.put('/group', (req, res) => {
   const userId = verifyBearerToken(req.headers.authorization);
   const parsed = z.object({ participants: z.array(z.string().trim().min(1).max(40)).min(2).max(12),
-    allocations: z.record(z.array(z.string())) }).safeParse(req.body);
+    allocations: z.record(z.string(), z.array(z.string())) }).safeParse(req.body);
   if (!parsed.success) { res.status(400).json({ error: 'Invalid group plan.' }); return; }
   try { res.json({ plan: parsed.data, shares: saveGroupPlan(userId, parsed.data) }); }
   catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid group plan.' }); }

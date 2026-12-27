@@ -25,3 +25,4 @@ mcp-trace.txt
 credentials*.json
 *.pem
 *.key
+.neon

@@ -133,24 +133,19 @@ Save the environment changes and allow Render to restart the backend. Keep the k
 
 `frontend/vercel.json` forwards `/api/*` requests to the Render backend and rewrites other paths to `index.html` for React Router. In Vercel, set **Root Directory** to `frontend`, **Build Command** to `npm run build`, and **Output Directory** to `dist`. The frontend can keep its default same-origin `/api` base; no API key belongs in Vercel.
 
-The backend's JSON state remains the existing local format. Production now refuses to start unless `STATE_PERSISTENCE_FILE` points to an explicit non-repository path, and it refuses to fall back to an empty state when an existing local state file needs migration. To use the current single-instance store on Render:
+Phase 1 adds a PostgreSQL schema and connection foundation, but application repositories remain on the JSON adapter. PostgreSQL mode therefore fails closed until Phase 2. For a Render Free demo, select JSON explicitly and use the absolute temporary path below. The JSON file is saved outside the repository; its parent directory is created on first save. Render Free has no persistent disk, so users, profiles, carts, orders, confirmations and other JSON-backed state can be lost after restarts, redeployments, idle spin-down or instance replacement. Render Free also spins down after 15 minutes without inbound traffic and may take about a minute to wake. Keep one instance; this store is not shared across instances.
 
-1. In the backend service's **Disks** page, add a disk named `twiggy-state`, mounted at `/var/data` (1 GB is sufficient for the current JSON store). This requires a Render plan that supports persistent disks. Keep the service at one instance; Render disks are not shared across instances.
-2. Before attaching/moving existing state, check in the Render Shell whether `/opt/render/project/src/backend/runtime-state.json` exists. If it does, export and verify a backup before the disk-triggered restart. Use the SSH command shown in the Render dashboard, for example `scp -s <render-ssh-host>:/opt/render/project/src/backend/runtime-state.json .\runtime-state.json.backup`.
-3. After the disk is attached, restore that verified backup to `/var/data/runtime-state.json` using the dashboard-provided SSH host, for example `scp -s .\runtime-state.json.backup <render-ssh-host>:/var/data/runtime-state.json`. Do not overwrite an existing file on the disk without first backing it up.
-4. In **Environment**, set:
+For the Render backend Web Service, use repository root as Root Directory, npm ci --prefix backend && npm run build --prefix backend as Build Command, npm start --prefix backend as Start Command, and /api/health as Health Check Path. Select Node 22. No persistent disk is required. Set these backend environment variables:
 
-```text
 NODE_ENV=production
-STATE_PERSISTENCE_FILE=/var/data/runtime-state.json
-JWT_SECRET=<private value of at least 32 characters>
+STORAGE_DRIVER=json
+STATE_PERSISTENCE_FILE=/tmp/twiggy-genie/runtime-state.json
 CORS_ORIGIN=https://twiggy-genie-pi-sooty.vercel.app
 DEMO_MODE=true
-```
 
-5. Set the Render **Health Check Path** to `/api/health`. The first process start on the new build will fail closed if the durable path is missing or an existing local state needs migration. If no prior state file exists or its contents are intentionally disposable, the app may initialize a new file at `/var/data/runtime-state.json`.
+Generate a private JWT_SECRET of at least 32 characters in the Render dashboard. Do not set a PORT manually; Render supplies it and the service binds to 0.0.0.0. DATABASE_URL is not used or required for this JSON deployment. Keep any MISTRAL_API_KEY in Render backend environment only if enabling the real provider. Do not copy local test state to Render.
 
-The current repository has no `render.yaml`; these Render settings must be entered in the dashboard. Vercel project settings also remain external and must be checked after configuration.
+The app uses the exact Vercel frontend origin above for CORS. frontend/vercel.json forwards /api/* to this Render backend and handles SPA routes locally. The current repository has no Render blueprint, and external dashboard settings were not inspected. The Neon PostgreSQL repository integration remains incomplete; do not select PostgreSQL for this demo.
 
 Unfiltered `get_menu` returns the complete catalog, including items that may be unsuitable for a profile. Its allergy status is informational. Search and cart actions enforce profile restrictions and block unverified allergy matches. Explicit filters narrow the catalog. MCP `place_order` requires the latest preview ID and `confirmed: true`. Orders and delivery remain simulated.
 

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "test:city": "node --experimental-strip-types --test tests/citySelection.test.mjs",
-    "test": "node --experimental-strip-types --test tests/citySelection.test.mjs tests/speechRecognition.test.mjs tests/telugu.test.mjs",
+    "test": "node --experimental-strip-types --test tests/apiBase.test.mjs tests/citySelection.test.mjs tests/speechRecognition.test.mjs tests/telugu.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

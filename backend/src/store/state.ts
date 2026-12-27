@@ -29,7 +29,7 @@ export function resolvePersistenceFile(
 ): string {
   const target = configuredPath?.trim() ? path.resolve(configuredPath) : DEFAULT_PERSISTENCE_FILE;
   if (nodeEnv === 'production' && !configuredPath?.trim()) {
-    throw new Error('STATE_PERSISTENCE_FILE must point to durable storage in production.');
+    throw new Error('STATE_PERSISTENCE_FILE must point to an external absolute path in production.');
   }
   if (nodeEnv === 'production' && target === DEFAULT_PERSISTENCE_FILE) {
     throw new Error('Production state must not use the repository-local runtime-state.json path.');
@@ -37,7 +37,7 @@ export function resolvePersistenceFile(
   if (nodeEnv === 'production' && target !== DEFAULT_PERSISTENCE_FILE &&
       !existsSync(target) && existsSync(DEFAULT_PERSISTENCE_FILE)) {
     throw new Error(
-      'Existing local state was found but the configured durable state file is missing. Back up and migrate the existing state before startup.'
+      'Existing local state was found but the configured state file is missing. Back up and migrate the existing state before startup.'
     );
   }
   return target;

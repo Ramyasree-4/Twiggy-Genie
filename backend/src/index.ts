@@ -15,6 +15,8 @@ import suggestionRoutes from './routes/suggestions.js';
 import { tickOrderSimulator } from './services/orderService.js';
 import { getProviderStatusReport, probeConfiguredProviders } from './services/aiOrchestratorService.js';
 import { store } from './store/state.js';
+import { closeConfiguredStorage, initializeConfiguredStorage } from './db/storage.js';
+import { isPostgresError } from './db/postgres.js';
 
 const app = express();
 
@@ -93,11 +95,59 @@ app.use((err: Error, _req: express.Request, res: express.Response, _next: expres
     res.status(401).json({ error: 'Unauthorized: invalid or expired bearer token.' });
     return;
   }
+  if (isPostgresError(err)) {
+    console.error('Unhandled PostgreSQL error.');
+    res.status(500).json({ error: 'Internal server error' });
+    return;
+  }
   console.error('Unhandled backend error:', err);
   res.status(500).json({ error: 'Internal server error' });
 });
 
-app.listen(env.port, () => {
-  console.log(`Twiggy Genie backend listening on http://localhost:${env.port} (Demo Mode: ${env.demoMode})`);
-  setInterval(() => tickOrderSimulator(20000), 5000);
-});
+async function startBackend(): Promise<void> {
+  try {
+    await initializeConfiguredStorage();
+  } catch {
+    console.error('Backend startup aborted: configured storage is unavailable or not integrated.');
+    await closeConfiguredStorage().catch(() => {
+      console.error('Backend storage cleanup failed.');
+    });
+    process.exitCode = 1;
+    return;
+  }
+
+  const server = app.listen(env.port, '0.0.0.0');
+  let simulator: NodeJS.Timeout | undefined;
+  let shuttingDown = false;
+
+  const closeStorage = () => {
+    void closeConfiguredStorage().catch(() => {
+      console.error('Backend storage cleanup failed.');
+    });
+  };
+  const shutdown = () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    if (simulator) clearInterval(simulator);
+    if (server.listening) {
+      server.close(closeStorage);
+      server.closeAllConnections();
+    } else {
+      closeStorage();
+    }
+  };
+
+  server.once('listening', () => {
+    console.log('Twiggy Genie backend listening on http://localhost:' + env.port + ' (Demo Mode: ' + env.demoMode + ')');
+    simulator = setInterval(() => tickOrderSimulator(20000), 5000);
+  });
+  server.once('error', () => {
+    console.error('Backend HTTP listener failed.');
+    process.exitCode = 1;
+    shutdown();
+  });
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
+void startBackend();

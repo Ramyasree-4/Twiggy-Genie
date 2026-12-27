@@ -3,7 +3,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://twiggy-genie-jxzm.onrender.com/api/:path*"
+      "destination": "https://twiggy-genie-7vuy.onrender.com/api/:path*"
     },
     {
       "source": "/(.*)",

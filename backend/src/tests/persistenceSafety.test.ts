@@ -6,18 +6,22 @@ import test from 'node:test';
 import path from 'node:path';
 import { resolvePersistenceFile } from '../store/state.js';
 
-test('production persistence requires an explicit non-repository durable path', () => {
-  assert.throws(() => resolvePersistenceFile(undefined, 'production', () => false), /STATE_PERSISTENCE_FILE.*durable storage/i);
-  assert.throws(() => resolvePersistenceFile('', 'production', () => false), /STATE_PERSISTENCE_FILE.*durable storage/i);
+test('production persistence requires an explicit non-repository absolute path', () => {
+  assert.throws(() => resolvePersistenceFile(undefined, 'production', () => false), /STATE_PERSISTENCE_FILE.*absolute path/i);
+  assert.throws(() => resolvePersistenceFile('', 'production', () => false), /STATE_PERSISTENCE_FILE.*absolute path/i);
   const localPath = resolvePersistenceFile(undefined, 'development', () => false);
   assert.throws(() => resolvePersistenceFile(localPath, 'production', () => true), /repository-local/i);
   assert.equal(
     resolvePersistenceFile('/var/data/runtime-state.json', 'production', () => false),
     path.resolve('/var/data/runtime-state.json'),
   );
+  assert.equal(
+    resolvePersistenceFile('/tmp/twiggy-genie/runtime-state.json', 'production', () => false),
+    path.resolve('/tmp/twiggy-genie/runtime-state.json'),
+  );
 });
 
-test('production refuses to start with an unreadable old file in place of missing durable state', () => {
+test('production refuses to start with an unreadable old file in place of missing configured state', () => {
   const configured = path.resolve('/var/data/runtime-state.json');
   const defaultState = resolvePersistenceFile(undefined, 'development', () => false);
   assert.throws(

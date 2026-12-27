@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import dotenv from 'dotenv';
+import { resolveStorageDriver } from './storageConfig.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -43,6 +44,12 @@ export const env = {
   defaultAiProvider: defaultProvider,
   allowDemoFallback: process.env.ALLOW_DEMO_FALLBACK === 'true',
   jwtSecret: getJwtSecret(),
+  storageDriver: resolveStorageDriver(
+    process.env.STORAGE_DRIVER,
+    process.env.NODE_ENV,
+    process.env.STATE_PERSISTENCE_FILE,
+  ),
+  databaseUrl: cleanEnv(process.env.DATABASE_URL),
   openAiApiKey: cleanEnv(process.env.OPENAI_API_KEY),
   openAiModel: cleanEnv(process.env.OPENAI_MODEL) || 'gpt-4o-mini',
   geminiApiKey: cleanEnv(process.env.GEMINI_API_KEY),
