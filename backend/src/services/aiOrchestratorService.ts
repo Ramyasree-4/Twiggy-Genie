@@ -3990,6 +3990,11 @@ async function executeNaturalLanguageCommandInternal(
         } catch {
           providerRuntimeStatus.mistral = { state: 'error', lastError: 'Provider request failed.' };
           console.warn('Mistral fallback failed.');
+          if (env.allowDemoFallback) {
+            fallbackFrom = 'openai';
+            providerNotice = 'OpenAI and Mistral are unavailable; using built-in Demo Mode. No LLM provider handled this request.';
+            response = executeDeterministicDemo(normalizedInput, userId, constraints);
+          } else {
           return {
             reply: 'Both configured AI providers are temporarily unavailable. Please try again later.',
             toolTraces: [],
@@ -3999,6 +4004,7 @@ async function executeNaturalLanguageCommandInternal(
             fallbackFrom: 'openai',
             providerNotice: 'OpenAI and Mistral requests failed; no provider result was accepted.',
           };
+          }
         }
       } else if (!env.allowDemoFallback) {
         return {

@@ -274,7 +274,8 @@ test('non-retryable OpenAI failure does not call Mistral', async () => {
 test('both providers failing returns a safe error without credentials', async () => {
   const originalFetch = globalThis.fetch;
   const keys = { openai: env.openAiApiKey, mistral: env.mistralApiKey, provider: env.defaultAiProvider };
-  env.openAiApiKey = 'test-openai-primary'; env.mistralApiKey = 'test-mistral-fallback'; env.defaultAiProvider = 'auto';
+  const originalFallback = env.allowDemoFallback;
+  env.openAiApiKey = 'test-openai-primary'; env.mistralApiKey = 'test-mistral-fallback'; env.defaultAiProvider = 'auto'; env.allowDemoFallback = false;
   globalThis.fetch = (async (input) => String(input).includes('api.openai.com')
     ? new Response('temporarily unavailable', { status: 503 })
     : new Response('temporarily unavailable', { status: 503 })) as typeof fetch;
@@ -283,7 +284,22 @@ test('both providers failing returns a safe error without credentials', async ()
     const result = await executeNaturalLanguageCommand('Use search_restaurants for South Indian cuisine under ₹300', 'auto', user.id, 'both-providers-fail');
     assert.equal(result.providerError, true); assert.match(result.reply, /both configured AI providers/i);
     assert.doesNotMatch(JSON.stringify(result), /test-openai-primary|test-mistral-fallback/);
-  } finally { globalThis.fetch = originalFetch; env.openAiApiKey = keys.openai; env.mistralApiKey = keys.mistral; env.defaultAiProvider = keys.provider; }
+  } finally { globalThis.fetch = originalFetch; env.openAiApiKey = keys.openai; env.mistralApiKey = keys.mistral; env.defaultAiProvider = keys.provider; env.allowDemoFallback = originalFallback; }
+});
+
+test('provider exhaustion enters explicitly labeled Demo Mode when enabled', async () => {
+  const originalFetch = globalThis.fetch;
+  const keys = { openai: env.openAiApiKey, mistral: env.mistralApiKey, provider: env.defaultAiProvider, fallback: env.allowDemoFallback };
+  env.openAiApiKey = 'test-openai-primary'; env.mistralApiKey = 'test-mistral-fallback'; env.defaultAiProvider = 'auto'; env.allowDemoFallback = true;
+  globalThis.fetch = async () => new Response('temporarily unavailable', { status: 503 });
+  try {
+    const { user } = createEvalUser({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 });
+    const result = await executeNaturalLanguageCommand('Use search_restaurants for South Indian cuisine under ₹300', 'auto', user.id, 'provider-exhaustion-demo');
+    assert.equal(result.providerUsed, 'demo'); assert.equal(result.providerError, undefined);
+    assert.equal(result.fallbackFrom, 'openai');
+    assert.match(result.providerNotice || '', /Demo Mode.*No LLM provider/i);
+    assert.doesNotMatch(JSON.stringify(result), /test-openai-primary|test-mistral-fallback/);
+  } finally { globalThis.fetch = originalFetch; env.openAiApiKey = keys.openai; env.mistralApiKey = keys.mistral; env.defaultAiProvider = keys.provider; env.allowDemoFallback = keys.fallback; }
 });
 
 test('OpenAI failure after a tool call suppresses fallback to prevent duplicate side effects', async () => {
