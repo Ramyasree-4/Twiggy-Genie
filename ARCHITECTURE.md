@@ -7,7 +7,27 @@
 
 ---
 
-## 2. Project Directory Structure
+## 2. System Architecture
+
+```mermaid
+flowchart LR
+  U[User] -->|HTTPS| FE[React frontend on Vercel]
+  FE -->|REST /api| BE[Express backend]
+  MC[MCP client] -->|Bearer JWT, Streamable HTTP /mcp| MCP[Authenticated MCP server]
+  MCP --> SVC[Deterministic commerce and guardrail services]
+  BE --> SVC
+  SVC --> STORE[JSON state storage]
+  BE -->|open-ended requests| AI[AI orchestration]
+  AI -->|primary| OAI[OpenAI]
+  AI -->|retryable failure fallback| MIS[Mistral]
+  AI -->|providers exhausted and enabled| DEMO[Deterministic Demo Mode]
+  DEMO --> SVC
+  SVC --> DATA[Dataset: restaurants and dishes]
+```
+
+The diagram shows the intended OpenAI → Mistral → Demo Mode chain for open-ended requests. Demo Mode fallback requires `ALLOW_DEMO_FALLBACK=true`. Deterministic commerce requests go directly to backend services and do not require an LLM. Live provider calls were intentionally not made during the final audit; provider availability is unverified.
+
+## 3. Project Directory Structure
 ```
 TwiggyGenie-1/
 ├── ARCHITECTURE.md
@@ -108,7 +128,32 @@ The optional `mcp-server/` stdio adapter requires `MCP_BEARER_TOKEN` and `BACKEN
 - `preview_order` issues a five-minute confirmation ID bound to user and transaction digest; placement rejects missing, stale, expired, reused, or foreign IDs. Cart changes invalidate an earlier confirmation.
 - Orders are simulated and are not sent to restaurant POS or payment providers.
 
-## 7. Validation
+## 7. Data Model
+
+- **User**: account identity, password hash, token/session state and ownership key.
+- **Profile**: one user's city, diet, allergen restrictions, budget, address and preferences; linked to the user.
+- **Cart**: one current cart per user, containing **Cart Items** with dish reference, quantity and validated customization/price snapshot.
+- **Order**: user-owned checkout result and lifecycle status, containing **Order Items** with item, quantity and price snapshots used for the order total.
+- **Confirmation ID**: short-lived, single-use checkout authorization bound to a user and cart/profile transaction digest; invalidated by expiry, use, or relevant cart changes.
+
+The current application state is JSON-backed. Ownership is enforced by authenticated user identity in service/API operations; the PostgreSQL foundation is not the active application repository.
+
+## 8. Design Trade-offs
+
+- **JSON persistence** keeps local setup simple and supports the current demo, but it is single-instance, process/file based, and not durable on ephemeral hosts. Concurrent/multi-instance production persistence requires completing and selecting the database repository integration.
+- **Simulated orders** let the app demonstrate checkout and tracking without payment or restaurant dispatch. They are not real orders.
+- **Provider fallback** conserves requests and keeps deterministic food workflows available. Provider use is limited to open-ended requests; OpenAI is primary, Mistral is fallback, and Demo Mode is used after provider exhaustion only when enabled. Fallback cannot establish live provider health.
+- **MCP authentication** uses bearer JWT identity so tools operate on the authenticated user's data. This requires clients to supply a valid token; tool arguments cannot substitute another user identity.
+
+## 9. Verification Status
+
+**Implemented and covered by repository tests/builds:** REST and MCP routes, required commerce tool names, bearer authentication and ownership checks, deterministic commerce services, checkout confirmation checks, guardrails, simulated order lifecycle, provider fallback logic, and the local 40-intent evaluation framework. These statements describe repository implementation/test coverage, not proof that every scenario was exercised against production.
+
+**Verified in the recent live audit:** ordinary HTTP access to the deployed frontend and backend health endpoint. Incognito/browser-session behavior, end-to-end protected account flows, and live provider responses were not verified. No OpenAI or Mistral calls were made during that audit.
+
+**Unverified/limited:** live provider credentials, billing, and responses; external third-party MCP client compatibility beyond the tested SDK client; multi-instance durability; and any real restaurant/POS/payment integration. The historical M6 numbers below are local evaluation results, not live production results.
+
+## 10. Validation
 
 The assistant's tool trace records in-process dispatch through the backend tool executor. The separate `/mcp` endpoint provides the actual Streamable HTTP transport. The submission smoke test exercises all nine tools through an SDK client over HTTP. Shared city state derives from the signed-in profile; selecting All Cities is temporary. Explicit city names in chat affect the request only.
 From the project root:

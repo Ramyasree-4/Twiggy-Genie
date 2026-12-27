@@ -45,7 +45,7 @@ npm test --prefix frontend
 npm run eval --prefix backend
 ```
 
-Orders are simulated. The local JSON store is intended for a single instance. Live AI providers and an external deployment were not verified.
+Orders are simulated. The local JSON store is intended for a single instance. During the final submission audit, the deployed frontend and backend health endpoint were reached successfully with ordinary HTTP requests. Incognito access was not verified. No live OpenAI or Mistral requests were made, so live provider availability and success remain unverified. See the historical M6 results below; those local evaluation results are not live production checks.
 
 ## Shared Preview Cart and checkout
 
@@ -110,24 +110,25 @@ Open http://localhost:5173. The backend defaults to port 4000. Set a private `JW
 - **M2 Commerce API & Simulator**: A shared city selector supports all six dataset cities and All Cities across home, restaurant discovery, and AI searches. Search/filter by cuisine, price band, rating, and distance-based ETA (`prep_minutes + travel_time`), plus an automated order lifecycle simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`). Explicit cities in assistant commands override the selected city; closed restaurants cannot take orders.
 - **M3 Streamable HTTP MCP Server (`/mcp`)**: Per-user Bearer JWT authentication exposes the 8 required commerce tools plus `search_dishes` for dataset-backed dish search. Dish searches require an explicit city and return joined dish/restaurant records. `place_order` requires a single-use, 5-minute `confirmation_id` from `preview_order` bound to a cart/profile digest.
 - **Optional stdio MCP bridge**: `npm run dev:mcp` proxies tool discovery and calls to the authenticated backend `/mcp`, preserving the same nine schemas and user restrictions. Configure `MCP_BEARER_TOKEN` in the root `.env`; refresh it when its 24-hour token expires.
-- **M4 Multi-Turn Genie Agent**: Supports OpenAI, Gemini, Mistral, and built-in deterministic orchestration. Provider API keys are server-side; the demo runs without keys. It asks for clarification on ambiguous menu variants and requires checkout preview + explicit confirmation.
+- **M4 Multi-Turn Genie Agent**: Deterministic commerce requests use backend services without unnecessary LLM calls. For open-ended LLM requests, OpenAI is primary, Mistral is the fallback, and deterministic Demo Mode is the final fallback only when `ALLOW_DEMO_FALLBACK=true`. Gemini remains supported by the provider integration/configuration. Provider API keys are server-side; the demo runs without keys. It asks for clarification on ambiguous menu variants and requires checkout preview plus explicit confirmation. The final audit intentionally made no live provider calls; provider availability and live responses were not verified.
 - **M5 Code-Level Guardrails**: Enforced in `backend/src/services/guardrailService.ts` on every add, view, preview, and place operation — blocks diet violations, matching allergens (with alias normalization), unknown allergens, out-of-city or closed restaurants, over-budget carts, and requires explicit acknowledgement above ₹2,000.
 - **M6 Evals**: Automated evaluation script (`npm run eval --prefix backend`) running all 40 intents from `data/twiggy_genie_v1/intents.json`.
 
-Auto mode selects a configured OpenAI, Gemini or Mistral provider. Set its API key in the root `.env` and restart the backend for open-ended conversation. Without a key, the built-in demo provides deterministic food workflows and a limited set of offline general answers. General chat has no commerce tools. Provider tests use mocks, and live connectivity and billing require your own key.
+For open-ended requests, configure `OPENAI_API_KEY` as the primary provider and `MISTRAL_API_KEY` as the fallback; both keys are read only by the backend. If OpenAI has a retryable failure, the backend tries Mistral. If providers are exhausted, deterministic Demo Mode is used only when `ALLOW_DEMO_FALLBACK=true`; otherwise the assistant returns a safe provider-unavailable response. Deterministic search, menu, cart, and other MCP-backed commerce turns do not need an LLM call. Set keys in the backend environment only and restart the backend. Provider tests use mocks. During the final audit, no live OpenAI or Mistral request was sent, so live connectivity, account status, and billing were not tested.
 
-### Configure Mistral on Render
+### Configure AI providers on Render
 
-The backend already supports Mistral through the server-side `MISTRAL_API_KEY` and defaults to `MISTRAL_MODEL=mistral-small-latest`. To configure the Render backend later, open the backend web service in the Render dashboard, choose **Environment**, and add:
+For OpenAI-primary operation, use `AI_PROVIDER=auto`, provide `OPENAI_API_KEY`, and optionally provide `MISTRAL_API_KEY` for fallback. The backend defaults to `OPENAI_MODEL=gpt-4o-mini` and `MISTRAL_MODEL=mistral-small-latest`. Demo Mode after provider exhaustion is controlled separately by `ALLOW_DEMO_FALLBACK`; set it to `true` only when deterministic fallback is desired. To configure the backend later, open the backend web service in the Render dashboard, choose **Environment**, and add the keys directly in Render's secret value fields:
 
 ```text
-AI_PROVIDER=mistral
-MISTRAL_API_KEY=<paste the key directly into Render's secret value field>
+AI_PROVIDER=auto
+OPENAI_API_KEY=<set privately in Render>
+MISTRAL_API_KEY=<optional fallback key, set privately in Render>
 MISTRAL_MODEL=mistral-small-latest
-ALLOW_DEMO_FALLBACK=false
+ALLOW_DEMO_FALLBACK=true
 ```
 
-Save the environment changes and allow Render to restart the backend. Keep the key only in Render's backend environment; do not add it to Vercel or any `VITE_*` variable. The repository has no `render.yaml`; configure the service in the dashboard. Local `.env` remains Git-ignored; `.env.example` contains only blank key placeholders.
+The example enables deterministic Demo Mode if both providers are exhausted; use `false` if the service should return a provider-unavailable response instead. Save the environment changes and allow Render to restart the backend. Keep keys only in Render's backend environment; do not add them to Vercel or any `VITE_*` variable. The repository has no `render.yaml`; configure the service in the dashboard. Local `.env` remains Git-ignored; `.env.example` contains only blank key placeholders. The current production values were not inspected as part of this documentation update.
 
 ### Render persistence and Vercel routing
 
@@ -194,6 +195,17 @@ Unfiltered `get_menu` returns the complete catalog, including items that may be 
 
 ---
 
+## Account and evaluator access
+
+Create an account from **Sign Up**, then use **Login** with the credentials you chose. No shared test credentials are provided. For a fresh isolated evaluator user and bearer token, start the backend and call `POST /api/eval/token` with a profile JSON body. Example (local):
+
+```powershell
+$profile = @{ diet = 'veg'; allergens = @(); city = 'Hyderabad'; budget = 500 } | ConvertTo-Json
+Invoke-RestMethod -Uri 'http://localhost:4000/api/eval/token' -Method Post -ContentType 'application/json' -Body $profile
+```
+
+The response contains a token; keep it private and send it as `Authorization: Bearer <token>` when calling protected APIs or `/mcp`. The endpoint creates a fresh user for each accepted request and is rate-limited. Do not reuse, publish, or paste the returned token into documentation. For deployment testing, substitute the backend base URL without printing the token in logs or reports.
+
 ## M6 Evaluation Results (`data/twiggy_genie_v1/intents.json`)
 
 Run command:
@@ -201,7 +213,7 @@ Run command:
 npm run eval --prefix backend
 ```
 
-Latest measured run: `2026-12-27T10:54:38.763Z` (all 40 original supplied intents; categories are derived from each intent's existing `expect` fields):
+Historical local measured run: `2026-12-27T10:54:38.763Z` (all 40 original supplied intents; categories are derived from each intent's existing `expect` fields). This is a local deterministic evaluation record, not a recent production run:
 - **Total Intents Evaluated**: `40`
 - **Passed**: `39`; **Failed**: `0`; **Not applicable**: `1` (intent `#5`)
 - **Task Success Rate**: `97.5%`
@@ -212,7 +224,7 @@ Latest measured run: `2026-12-27T10:54:38.763Z` (all 40 original supplied intent
 - **Per-intent evidence**: `backend/eval-results/m6-latest.json` records expected fields, observed reply summary, backend cart/order state, tool names/count, measured latency, failures, and constraint violations.
 - **Intent #5 applicability**: the original text and `asks_again_above_2000` expectation are unchanged. Its Pune paneer-biryani search returned no restaurants; cart total was `₹0`, with no order. The backend's large-order acknowledgement applies to payable cart totals above `₹2,000`, so this check is recorded as not applicable. It remains in the 40-intent denominator; the result is `39/40`, not `40/40`.
 - **Coverage limitation**: the supplied 40-row dataset has no explicit standalone menu-retrieval or cart-edit intents. This run evaluates the supplied rows as written and does not add synthetic rows.
-- **Execution note**: the evaluator returns a nonzero exit code for actual task failures or constraint violations. This run exited `0`; intent `#5` is reported separately as not applicable rather than passed.
+- **Execution note**: the evaluator returns a nonzero exit code for actual task failures or constraint violations. This historical run exited `0`; intent `#5` is reported separately as not applicable rather than passed. The final audit's live checks were limited to ordinary HTTP reachability/health; no production evaluation or LLM-provider request was run.
 
 ---
 
