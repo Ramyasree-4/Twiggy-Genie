@@ -87,7 +87,7 @@ test('OpenAI, Gemini and Mistral calls receive the same bounded timeout and hand
       assert.equal(result.providerError, true, `${provider} timeout is reported as provider failure`);
       assert.doesNotMatch(JSON.stringify(result), /openai-timeout-test-secret|gemini-timeout-test-secret|mistral-timeout-test-secret/);
     }
-    assert.equal(seenSignals.length, 3);
+    assert.equal(seenSignals.length, 4);
     assert.equal(PROVIDER_REQUEST_TIMEOUT_MS, 30_000);
 
     globalThis.fetch = (async (_input, init) => {
@@ -217,6 +217,96 @@ test('Provider success: mocked OpenAI API tool call executes and reports provide
     globalThis.fetch = origFetch;
     env.openAiApiKey = origOpenAiKey;
   }
+});
+
+test('auto provider uses OpenAI first and does not call Mistral after OpenAI success', async () => {
+  const originalFetch = globalThis.fetch;
+  const keys = { openai: env.openAiApiKey, mistral: env.mistralApiKey, provider: env.defaultAiProvider };
+  env.openAiApiKey = 'test-openai-primary'; env.mistralApiKey = 'test-mistral-fallback'; env.defaultAiProvider = 'auto';
+  let openAiCalls = 0; let mistralCalls = 0;
+  globalThis.fetch = (async (input) => {
+    if (String(input).includes('api.openai.com')) { openAiCalls++; return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'OpenAI primary answered.' } }] }), { status: 200 }); }
+    if (String(input).includes('api.mistral.ai')) mistralCalls++;
+    throw new Error('Unexpected provider request');
+  }) as typeof fetch;
+  try {
+    const { user } = createEvalUser({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 });
+    const result = await executeNaturalLanguageCommand('Use search_restaurants for South Indian cuisine under ₹300', 'auto', user.id, 'openai-primary-success');
+    assert.equal(result.providerUsed, 'openai'); assert.equal(openAiCalls, 1); assert.equal(mistralCalls, 0);
+  } finally { globalThis.fetch = originalFetch; env.openAiApiKey = keys.openai; env.mistralApiKey = keys.mistral; env.defaultAiProvider = keys.provider; }
+});
+
+test('retryable OpenAI failure falls back to Mistral', async () => {
+  const originalFetch = globalThis.fetch;
+  const keys = { openai: env.openAiApiKey, mistral: env.mistralApiKey, provider: env.defaultAiProvider };
+  env.openAiApiKey = 'test-openai-primary'; env.mistralApiKey = 'test-mistral-fallback'; env.defaultAiProvider = 'auto';
+  let openAiCalls = 0; let mistralCalls = 0;
+  globalThis.fetch = (async (input) => {
+    if (String(input).includes('api.openai.com')) { openAiCalls++; return new Response('temporary outage', { status: 503 }); }
+    if (String(input).includes('api.mistral.ai')) { mistralCalls++; return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Mistral fallback answered.' } }] }), { status: 200 }); }
+    throw new Error('Unexpected provider request');
+  }) as typeof fetch;
+  try {
+    const { user } = createEvalUser({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 });
+    const result = await executeNaturalLanguageCommand('Use search_restaurants for South Indian cuisine under ₹300', 'auto', user.id, 'openai-retryable-fallback');
+    assert.equal(result.providerUsed, 'mistral'); assert.equal(result.fallbackFrom, 'openai'); assert.equal(openAiCalls, 1); assert.equal(mistralCalls, 1);
+  } finally { globalThis.fetch = originalFetch; env.openAiApiKey = keys.openai; env.mistralApiKey = keys.mistral; env.defaultAiProvider = keys.provider; }
+});
+
+test('non-retryable OpenAI failure does not call Mistral', async () => {
+  const originalFetch = globalThis.fetch;
+  const keys = { openai: env.openAiApiKey, mistral: env.mistralApiKey, provider: env.defaultAiProvider };
+  env.openAiApiKey = 'test-openai-primary'; env.mistralApiKey = 'test-mistral-fallback'; env.defaultAiProvider = 'auto';
+  let mistralCalls = 0;
+  globalThis.fetch = (async (input) => {
+    if (String(input).includes('api.openai.com')) return new Response('invalid credentials', { status: 401 });
+    if (String(input).includes('api.mistral.ai')) mistralCalls++;
+    throw new Error('Unexpected provider request');
+  }) as typeof fetch;
+  try {
+    const { user } = createEvalUser({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 });
+    const result = await executeNaturalLanguageCommand('Use search_restaurants for South Indian cuisine under ₹300', 'auto', user.id, 'openai-nonretryable');
+    assert.equal(result.providerError, true); assert.equal(result.providerUsed, 'demo'); assert.equal(mistralCalls, 0);
+    assert.doesNotMatch(JSON.stringify(result), /test-openai-primary|test-mistral-fallback/);
+  } finally { globalThis.fetch = originalFetch; env.openAiApiKey = keys.openai; env.mistralApiKey = keys.mistral; env.defaultAiProvider = keys.provider; }
+});
+
+test('both providers failing returns a safe error without credentials', async () => {
+  const originalFetch = globalThis.fetch;
+  const keys = { openai: env.openAiApiKey, mistral: env.mistralApiKey, provider: env.defaultAiProvider };
+  env.openAiApiKey = 'test-openai-primary'; env.mistralApiKey = 'test-mistral-fallback'; env.defaultAiProvider = 'auto';
+  globalThis.fetch = (async (input) => String(input).includes('api.openai.com')
+    ? new Response('temporarily unavailable', { status: 503 })
+    : new Response('temporarily unavailable', { status: 503 })) as typeof fetch;
+  try {
+    const { user } = createEvalUser({ diet: 'veg', allergens: [], city: 'Bengaluru', budget: 500 });
+    const result = await executeNaturalLanguageCommand('Use search_restaurants for South Indian cuisine under ₹300', 'auto', user.id, 'both-providers-fail');
+    assert.equal(result.providerError, true); assert.match(result.reply, /both configured AI providers/i);
+    assert.doesNotMatch(JSON.stringify(result), /test-openai-primary|test-mistral-fallback/);
+  } finally { globalThis.fetch = originalFetch; env.openAiApiKey = keys.openai; env.mistralApiKey = keys.mistral; env.defaultAiProvider = keys.provider; }
+});
+
+test('OpenAI failure after a tool call suppresses fallback to prevent duplicate side effects', async () => {
+  const originalFetch = globalThis.fetch;
+  const keys = { openai: env.openAiApiKey, mistral: env.mistralApiKey, provider: env.defaultAiProvider };
+  env.openAiApiKey = 'test-openai-primary'; env.mistralApiKey = 'test-mistral-fallback'; env.defaultAiProvider = 'auto';
+  let openAiCalls = 0; let mistralCalls = 0;
+  globalThis.fetch = (async (input) => {
+    if (String(input).includes('api.openai.com')) {
+      openAiCalls++;
+      if (openAiCalls === 1) return new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'add-once', type: 'function', function: { name: 'search_restaurants', arguments: JSON.stringify({ cuisine: 'South Indian', max_price: 300 }) } }] } }] }), { status: 200 });
+      return new Response('temporary outage after tool call', { status: 503 });
+    }
+    if (String(input).includes('api.mistral.ai')) mistralCalls++;
+    throw new Error('Unexpected provider request');
+  }) as typeof fetch;
+  try {
+    const { user } = createEvalUser({ diet: 'nonveg', allergens: [], city: 'Bengaluru', budget: 2000 });
+    const before = (await executeNaturalLanguageCommand('Tell me about a restaurant in Bengaluru', 'demo', user.id, 'side-effect-once')).cart.itemCount;
+    const result = await executeNaturalLanguageCommand('Use search_restaurants for South Indian cuisine under ₹300', 'auto', user.id, 'side-effect-once');
+    assert.equal(result.providerError, true); assert.equal(openAiCalls, 2); assert.equal(mistralCalls, 0);
+    assert.equal(result.cart.itemCount, before); assert.match(result.providerNotice || '', /retry suppressed/i);
+  } finally { globalThis.fetch = originalFetch; env.openAiApiKey = keys.openai; env.mistralApiKey = keys.mistral; env.defaultAiProvider = keys.provider; }
 });
 
 test('Provider cannot turn a rejected unsafe tool call into a successful claim', async () => {

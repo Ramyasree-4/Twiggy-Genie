@@ -150,6 +150,24 @@ export function classifyProviderError(
   };
 }
 
+function isRetryableOpenAiFailure(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  const status = Number(message.match(/OpenAI API (\d{3})/)?.[1]);
+  if (status === 408 || status === 409 || status === 429 || status === 402 || status >= 500) return true;
+  if (status) return false;
+  return err instanceof Error && (
+    err.name === 'TimeoutError' || err.name === 'AbortError' ||
+    /network|fetch failed|connection|timed out|timeout|socket/i.test(message)
+  );
+}
+
+class OpenAiFailedAfterToolExecutionError extends Error {
+  constructor(readonly original: unknown) {
+    super('OpenAI failed after executing a tool. Retry suppressed to prevent duplicate side effects.');
+    this.name = 'OpenAiFailedAfterToolExecutionError';
+  }
+}
+
 const providerRuntimeStatus: {
   openai: { state: ProviderHealthState; httpStatus?: number; errorCategory?: ProviderErrorCategory; lastError?: string };
   gemini: { state: ProviderHealthState; httpStatus?: number; errorCategory?: ProviderErrorCategory; lastError?: string };
@@ -1657,6 +1675,7 @@ async function callOpenAiWithTools(
 
     if (!res.ok) {
       const errBody = await res.text();
+      if (traces.length > 0) throw new OpenAiFailedAfterToolExecutionError(new Error(`OpenAI API ${res.status}: ${errBody.slice(0, 200)}`));
       throw new Error(`OpenAI API ${res.status}: ${errBody.slice(0, 200)}`);
     }
 
@@ -3935,23 +3954,67 @@ async function executeNaturalLanguageCommandInternal(
       response = await callOpenAiWithTools(userId, combinedPrompt, constraints);
       providerRuntimeStatus.openai = { state: 'ready' };
     } catch (err) {
-      const msg = (err instanceof Error ? err.message : String(err)).replace(env.openAiApiKey, '[REDACTED]');
-      providerRuntimeStatus.openai = { state: 'error', lastError: msg };
-      console.warn('OpenAI failed:', msg);
-      if (!env.allowDemoFallback) {
+      const cause = err instanceof OpenAiFailedAfterToolExecutionError ? err.original : err;
+      const msg = redactSecrets(cause instanceof Error ? cause.message : String(cause));
+      const retryable = isRetryableOpenAiFailure(cause);
+      providerRuntimeStatus.openai = { state: 'error', lastError: retryable ? 'Retryable provider failure.' : 'Non-retryable provider failure.' };
+      console.warn(`OpenAI failed (${retryable ? 'retryable' : 'non-retryable'}).`);
+      if (err instanceof OpenAiFailedAfterToolExecutionError) {
         return {
-          reply: `OpenAI failed (${msg}). Switch to Demo Mode or update OPENAI_API_KEY.`,
+          reply: 'OpenAI failed after completing a tool action. The action was kept and will not be repeated; please check the current cart or order before continuing.',
           toolTraces: [],
           cart: getCartSummary(userId),
           providerUsed: 'demo',
           providerError: true,
           fallbackFrom: 'openai',
-          providerNotice: `OpenAI failed: ${msg}`,
+          providerNotice: 'OpenAI failed after tool execution; provider retry suppressed to prevent duplicate actions.',
         };
       }
+      if (!retryable) {
+        return {
+          reply: 'OpenAI returned a non-retryable error. Please check the request or provider configuration.',
+          toolTraces: [],
+          cart: getCartSummary(userId),
+          providerUsed: 'demo',
+          providerError: true,
+          fallbackFrom: 'openai',
+          providerNotice: 'OpenAI returned a non-retryable error.',
+        };
+      }
+      if (env.mistralApiKey) {
+        try {
+          response = await callMistralWithTools(userId, combinedPrompt, constraints);
+          providerRuntimeStatus.mistral = { state: 'ready' };
+          fallbackFrom = 'openai';
+          providerNotice = 'OpenAI was temporarily unavailable; Mistral handled this request.';
+        } catch {
+          providerRuntimeStatus.mistral = { state: 'error', lastError: 'Provider request failed.' };
+          console.warn('Mistral fallback failed.');
+          return {
+            reply: 'Both configured AI providers are temporarily unavailable. Please try again later.',
+            toolTraces: [],
+            cart: getCartSummary(userId),
+            providerUsed: 'demo',
+            providerError: true,
+            fallbackFrom: 'openai',
+            providerNotice: 'OpenAI and Mistral requests failed; no provider result was accepted.',
+          };
+        }
+      } else if (!env.allowDemoFallback) {
+        return {
+          reply: 'OpenAI is temporarily unavailable and no fallback provider is configured.',
+          toolTraces: [],
+          cart: getCartSummary(userId),
+          providerUsed: 'demo',
+          providerError: true,
+          fallbackFrom: 'openai',
+          providerNotice: 'OpenAI failed; Mistral is not configured.',
+        };
+      } else {
       fallbackFrom = 'openai';
-      providerNotice = `OpenAI unavailable (${msg}); using built-in Demo Mode.`;
+      providerNotice = 'OpenAI was temporarily unavailable; using built-in Demo Mode.';
       response = executeDeterministicDemo(normalizedInput, userId, constraints);
+      }
     }
   } else if ((effectiveProvider === 'gemini' || effectiveProvider === 'auto') && env.geminiApiKey) {
     try {
